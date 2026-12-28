@@ -5,6 +5,7 @@ import re
 from datetime import date
 from django.conf import settings
 from django.db.models import Sum
+from django.db.models.functions import TruncMonth
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
@@ -22,7 +23,7 @@ def _as_float(value):
 
 
 def build_financial_context(user):
-    """Return the current user's live tracker data for grounded AI replies."""
+    """Return the user's tracker data including monthly rollups for historical queries."""
     total_income = _as_float(Income.objects.filter(user=user).aggregate(total=Sum('amount'))['total'])
     total_expenses = _as_float(Expense.objects.filter(user=user).aggregate(total=Sum('amount'))['total'])
 
@@ -34,25 +35,66 @@ def build_financial_context(user):
         .order_by('-total')
     ]
 
+    # Monthly total expenses
+    monthly_expenses = [
+        {
+            'month': item['month'].strftime('%B %Y') if item['month'] else 'Unknown',
+            'total_expense': _as_float(item['total']),
+        }
+        for item in Expense.objects.filter(user=user)
+        .annotate(month=TruncMonth('expense_date'))
+        .values('month')
+        .annotate(total=Sum('amount'))
+        .order_by('-month')
+    ]
+
+    # Monthly total income
+    monthly_incomes = [
+        {
+            'month': item['month'].strftime('%B %Y') if item['month'] else 'Unknown',
+            'total_income': _as_float(item['total']),
+        }
+        for item in Income.objects.filter(user=user)
+        .annotate(month=TruncMonth('income_date'))
+        .values('month')
+        .annotate(total=Sum('amount'))
+        .order_by('-month')
+    ]
+
+    # Monthly category breakdown (answers "where did I spend the most in July?")
+    monthly_category_expenses = [
+        {
+            'month': item['month'].strftime('%B %Y') if item['month'] else 'Unknown',
+            'category': item['category'],
+            'total': _as_float(item['total']),
+        }
+        for item in Expense.objects.filter(user=user)
+        .annotate(month=TruncMonth('expense_date'))
+        .values('month', 'category')
+        .annotate(total=Sum('amount'))
+        .order_by('-month', '-total')
+    ]
+
+    # Extended to 50 items so recent previous months are retained
     recent_incomes = [
         {
             'type': 'income', 'title': income.title, 'amount': _as_float(income.amount),
             'category': income.category, 'date': str(income.income_date),
         }
-        for income in Income.objects.filter(user=user).order_by('-income_date', '-created_at', '-id')[:10]
+        for income in Income.objects.filter(user=user).order_by('-income_date', '-created_at', '-id')[:50]
     ]
     recent_expenses = [
         {
             'type': 'expense', 'title': expense.title, 'amount': _as_float(expense.amount),
             'category': expense.category, 'date': str(expense.expense_date),
         }
-        for expense in Expense.objects.filter(user=user).order_by('-expense_date', '-created_at', '-id')[:10]
+        for expense in Expense.objects.filter(user=user).order_by('-expense_date', '-created_at', '-id')[:50]
     ]
     recent_transactions = sorted(
         recent_incomes + recent_expenses,
         key=lambda transaction: (transaction['date'], transaction['title']),
         reverse=True,
-    )[:10]
+    )[:50]
 
     budgets = []
     for budget in Budget.objects.filter(user=user).order_by('-year', '-month', 'category'):
@@ -80,6 +122,9 @@ def build_financial_context(user):
         'total_expenses': total_expenses,
         'net_balance': total_income - total_expenses,
         'category_breakdown': category_breakdown,
+        'monthly_expenses': monthly_expenses,
+        'monthly_incomes': monthly_incomes,
+        'monthly_category_expenses': monthly_category_expenses,
         'recent_transactions': recent_transactions,
         'budgets': budgets,
     }
@@ -110,8 +155,6 @@ class AIChatPortalView(APIView):
                 status=503,
             )
 
-        # Build context immediately before the LLM call, using the same live
-        # transaction and budget tables used by the dashboard.
         financial_context = build_financial_context(request.user)
         total_income = financial_context['total_income']
         total_expense = financial_context['total_expenses']
@@ -119,32 +162,39 @@ class AIChatPortalView(APIView):
         has_recorded_data = bool(total_income > 0 or total_expense > 0 or financial_context['recent_transactions'])
         current_date_str = str(date.today())
 
-        # 2. Strict, Grounded System Instructions
         system_instruction = f"""
 You are BudgetBuddy AI: a strict, data-grounded personal finance assistant.
 
 CRITICAL ACCURACY & GROUNDING RULES:
-1. Use ONLY the data provided below. NEVER invent, hallucinate, or assume transactions (e.g., do not make up "mess", "hostel fee", or placeholder figures).
-2. Today's Date is: {current_date_str}. Use this to accurately resolve relative terms like "today", "yesterday", or specific dates.
-3. For date-specific queries or follow-up elaboration:
+1. Use ONLY the data provided below. NEVER invent, hallucinate, or assume transactions.
+2. Today's Date is: {current_date_str}. Use this to accurately resolve relative terms like "today", "yesterday", or specific months/dates.
+3. For "most / highest" OR "least / lowest / minimum" category queries:
+   - Carefully compare the NUMERIC VALUES of all categories for that month.
+   - For "MOST / HIGHEST": Choose the category with the absolute largest number.
+   - For "LEAST / LOWEST": Choose the category with the absolute smallest number (e.g., 1999.96 is lower than 2156.00).
+   - State the category name and its exact ₹ amount clearly.
+4. For month-specific queries (e.g., "July", "August", "October"):
+   - Inspect Monthly Expenses Summary, Monthly Incomes Summary, and Monthly Category Breakdown.
+   - List categories sorted with their exact ₹ amounts.
+5. For date-specific queries:
    - Filter the RECENT_TRANSACTIONS list for the requested date.
    - List each actual transaction as: • [Title] ([Category]): ₹[Amount]
    - State the exact total sum for that day.
-4. For general overview queries, provide a direct 1-2 sentence summary with exact ₹ amounts.
-5. DO NOT output any <think> tags, analysis scratchpads, or checklists. Output only the final response.
-6. Only answer personal finance queries.
+6. DO NOT output any <think> tags, analysis scratchpads, or checklists. Output only the final response.
+7. Only answer personal finance queries.
 
 USER FINANCIAL DATA:
 - Has Logged Data: {has_recorded_data}
 - Total Income: ₹{total_income:,.2f}
 - Total Expense: ₹{total_expense:,.2f}
 - Net Balance: ₹{net_balance:,.2f}
-- Category Breakdown: {json.dumps(financial_context['category_breakdown'])}
+- Monthly Expenses Summary: {json.dumps(financial_context['monthly_expenses'])}
+- Monthly Incomes Summary: {json.dumps(financial_context['monthly_incomes'])}
+- Monthly Category Breakdown: {json.dumps(financial_context['monthly_category_expenses'])}
+- Overall Category Breakdown: {json.dumps(financial_context['category_breakdown'])}
 - RECENT_TRANSACTIONS: {json.dumps(financial_context['recent_transactions'])}
 - BUDGETS: {json.dumps(financial_context['budgets'])}
 """.strip()
-
-        # Build message history
         messages_payload = [{"role": "system", "content": system_instruction}]
 
         if isinstance(history, list):
@@ -159,7 +209,6 @@ USER FINANCIAL DATA:
 
         messages_payload.append({"role": "user", "content": user_message})
 
-        # 3. Dynamic Groq Model Selection with Fallback
         try:
             client = Groq(api_key=api_key)
 
@@ -171,7 +220,7 @@ USER FINANCIAL DATA:
             ]
 
             live_models = [m.id for m in client.models.list().data]
-            
+
             excluded = ("whisper", "tts", "guard", "vision", "canopylabs", "orpheus", "r1", "deepseek", "distill", "reasoner")
             eligible_models = [
                 m for m in live_models 
@@ -194,7 +243,7 @@ USER FINANCIAL DATA:
                     completion = client.chat.completions.create(
                         model=model_id,
                         messages=messages_payload,
-                        temperature=0.1,  # Low temperature strictly enforces factual grounding
+                        temperature=0.1,
                         max_tokens=600,
                     )
                     break
@@ -207,8 +256,6 @@ USER FINANCIAL DATA:
                 raise last_error or RuntimeError("All candidate Groq models failed.")
 
             raw_reply = completion.choices[0].message.content or ""
-
-            # Ensure all internal thinking tokens are stripped even on incomplete outputs
             clean_reply = re.sub(r'<think>.*?(?:</think>|$)', '', raw_reply, flags=re.DOTALL).strip()
 
             if not clean_reply:

@@ -22,6 +22,13 @@ function getLoginError(error) {
     return 'Unable to reach BudgetBuddy. Check that the backend is running.';
   }
 
+  if (error.response?.status === 401) {
+    return 'The username/email or password is incorrect. Please try again.';
+  }
+  if (error.response?.status === 404) {
+    return 'The login service could not be found. Check the backend API URL and try again.';
+  }
+
   if (typeof data === 'string') return data;
   if (data.detail) return data.detail;
 

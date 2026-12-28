@@ -6,7 +6,7 @@ from rest_framework.routers import DefaultRouter
 from budgets.views import BudgetViewSet
 from notifications.views import NotificationViewSet
 from users.ai_views import AIChatPortalView
-from users.views import ExpenseViewSet, IncomeViewSet
+from users.views import ExpenseViewSet, IncomeViewSet, LoginView
 
 
 def health_check(request):
@@ -28,8 +28,11 @@ urlpatterns = [
     path('admin/', admin.site.urls),
 
     # Authentication & User Management (Mapped to both /api/auth/ and /api/users/ for seamless compatibility)
-    path('api/auth/', include('users.urls')),
     path('api/users/', include('users.urls')),
+    path('api/auth/', include('users.urls')),
+    # Canonical Simple JWT token obtain endpoint. Keep the custom serializer
+    # so login accepts username/email and returns the existing user payload.
+    path('api/token/', LoginView.as_view(), name='token_obtain_pair'),
 
     # AI Chat & Analytics
     path('api/ai-chat/', AIChatPortalView.as_view(), name='ai-chat'),

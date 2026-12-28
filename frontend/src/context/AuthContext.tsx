@@ -67,7 +67,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   const login = async (identifier: string, password: string) => {
-    const response = await api.post<AuthResponse>('/api/auth/login/', {
+    const response = await api.post<AuthResponse>('/api/token/', {
       // The backend intentionally accepts this conventional SimpleJWT key
       // as either a username or an email address.
       username: identifier.trim(),

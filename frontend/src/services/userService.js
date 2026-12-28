@@ -37,7 +37,7 @@ export async function changePassword(passwordData) {
 }
 export async function loginUser(credentials) {
   try {
-    const response = await api.post('/api/auth/login/', credentials);
+    const response = await api.post('/api/token/', credentials);
     if (response.data.access) {
       localStorage.setItem('access_token', response.data.access);
       localStorage.setItem('budgetbuddy_token', response.data.access);

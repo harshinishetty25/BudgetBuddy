@@ -25,6 +25,7 @@ class AuthFlowTests(APITestCase):
 
         self.assertEqual(register_url, '/api/auth/register/')
         self.assertEqual(login_url, '/api/auth/login/')
+        self.assertEqual(reverse('token_obtain_pair'), '/api/token/')
 
         payload = {
             'username': 'student1',
@@ -47,10 +48,33 @@ class AuthFlowTests(APITestCase):
         self.assertIn('access', login_response.data)
         self.assertIn('refresh', login_response.data)
 
+        canonical_login_response = self.client.post(
+            reverse('token_obtain_pair'),
+            {'username': 'student1', 'password': 'StrongPass123'},
+            format='json',
+        )
+        self.assertEqual(canonical_login_response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', canonical_login_response.data)
+        self.assertIn('refresh', canonical_login_response.data)
+
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login_response.data['access']}")
         profile_response = self.client.get(profile_url)
         self.assertEqual(profile_response.status_code, status.HTTP_200_OK)
         self.assertEqual(profile_response.data['username'], 'student1')
+        dashboard_response = self.client.get(reverse('transaction_dashboard'))
+        self.assertEqual(dashboard_response.status_code, status.HTTP_200_OK)
+
+        refresh_response = self.client.post(
+            reverse('token_refresh'),
+            {'refresh': login_response.data['refresh']},
+            format='json',
+        )
+        self.assertEqual(refresh_response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', refresh_response.data)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refresh_response.data['access']}")
+        refreshed_profile = self.client.get(profile_url)
+        self.assertEqual(refreshed_profile.status_code, status.HTTP_200_OK)
 
     def test_user_can_login_with_case_insensitive_username_or_email(self):
         user = User.objects.create_user(

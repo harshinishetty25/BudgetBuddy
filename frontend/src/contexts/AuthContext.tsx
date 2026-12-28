@@ -35,7 +35,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = async (identifier: string, password: string) => {
-    const res = await api.post('/api/auth/login/', {
+    const res = await api.post('/api/token/', {
       username: identifier,
       password: password,
     });
